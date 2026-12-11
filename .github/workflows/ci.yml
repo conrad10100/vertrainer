@@ -22,14 +22,28 @@ jobs:
           cache-dependency-path: backend/pom.xml
       - run: ./mvnw -B test
 
+  check-eval-secrets:
+    runs-on: ubuntu-latest
+    outputs:
+      has-secrets: ${{ steps.check.outputs.has-secrets }}
+    steps:
+      - id: check
+        # A job-level `if:` can't reference the secrets context directly (it's evaluated before
+        # secrets are available), so the check happens here instead and is passed along via a
+        # job output, which `needs.*.outputs` can reference at that point.
+        run: echo "has-secrets=$HAS" >> "$GITHUB_OUTPUT"
+        env:
+          HAS: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+
   week-generation-eval:
+    needs: check-eval-secrets
     runs-on: ubuntu-latest
     # Skips gracefully until ANTHROPIC_API_KEY + DB_* secrets are added to the repo (see
     # backend/src/test/java/com/loadedvj/backend/eval/WeekGenerationEval.java for why it needs
     # them: a live Claude call per scenario and the real, DB-only coach_persona/
     # generate_next_week_system prompt templates). SPRING_JPA_HIBERNATE_DDL_AUTO is pinned to
     # "validate" so this job can never alter the live schema, however the datasource is wired.
-    if: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    if: needs.check-eval-secrets.outputs.has-secrets == 'true'
     defaults:
       run:
         working-directory: backend
