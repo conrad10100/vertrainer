@@ -1,0 +1,51 @@
+name: Week generation eval
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly rather than on every push/PR -- this job costs a real Claude API call per scenario
+    # (see backend/src/test/java/com/loadedvj/backend/eval/WeekGenerationEval.java), so it's a
+    # regression gate run on a cadence, not a per-commit check.
+    - cron: '0 13 * * 1' # Mondays, 13:00 UTC
+
+jobs:
+  check-eval-secrets:
+    runs-on: ubuntu-latest
+    outputs:
+      has-secrets: ${{ steps.check.outputs.has-secrets }}
+    steps:
+      - id: check
+        # A job-level `if:` can't reference the secrets context directly (it's evaluated before
+        # secrets are available), so the check happens here instead and is passed along via a
+        # job output, which `needs.*.outputs` can reference at that point.
+        run: echo "has-secrets=$HAS" >> "$GITHUB_OUTPUT"
+        env:
+          HAS: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+
+  week-generation-eval:
+    needs: check-eval-secrets
+    runs-on: ubuntu-latest
+    # Skips gracefully until ANTHROPIC_API_KEY + DB_* secrets are added to the repo. Needs a live
+    # DB connection for the real, DB-only coach_persona/generate_next_week_system prompt
+    # templates. SPRING_JPA_HIBERNATE_DDL_AUTO is pinned to "validate" so this job can never alter
+    # the live schema, however the datasource is wired.
+    if: needs.check-eval-secrets.outputs.has-secrets == 'true'
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      SPRING_DATASOURCE_URL: ${{ secrets.DB_URL }}
+      SPRING_DATASOURCE_USERNAME: ${{ secrets.DB_USERNAME }}
+      SPRING_DATASOURCE_PASSWORD: ${{ secrets.DB_PASSWORD }}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: validate
+      SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA: public
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - run: ./mvnw -B -Dtest=WeekGenerationEval test
